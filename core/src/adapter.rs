@@ -62,7 +62,8 @@ const REQUIRED: [&str; 11] =
     ["remotes", "settings", "list", "stream", "thumbnail", "mkdir", "rename", "delete", "copy", "move", "upload"];
 
 /// Endpoints that older saved profiles may lack; the built-in definition is used for them.
-const OPTIONAL: [&str; 2] = ["unlock", "lock"];
+const OPTIONAL: &[&str] =
+    &["unlock", "lock", "copyJob", "moveJob", "jobStatus", "jobCancel", "uploadCreate", "uploadChunk", "uploadStatus", "uploadAbort"];
 
 /// The built-in profile for the RCAPI server.
 pub const DEFAULT_JSON: &str = r#"{
@@ -79,6 +80,20 @@ pub const DEFAULT_JSON: &str = r#"{
     "settingsRemotes": "remotes",
     "settingsLocked": "locked",
     "unlockSession": "session",
+    "streamVersion": "v",
+    "jobId": "job",
+    "jobState": "state",
+    "jobBytes": "bytes",
+    "jobTotalBytes": "totalBytes",
+    "jobFiles": "files",
+    "jobTotalFiles": "totalFiles",
+    "jobSpeed": "speed",
+    "jobError": "error",
+    "uploadId": "id",
+    "uploadChunk": "chunkSize",
+    "uploadOffset": "offset",
+    "uploadState": "state",
+    "uploadError": "error",
     "settingsMaxUpload": "maxUploadBytes",
     "listItems": "items",
     "name": "name",
@@ -100,7 +115,15 @@ pub const DEFAULT_JSON: &str = r#"{
     "move":      { "method": "POST", "path": "operations/move",   "body": { "remote": "{remote}", "path": "{path}", "destRemote": "{destRemote}", "dest": "{dest}" } },
     "upload":    { "method": "PUT",  "path": "operations/upload", "query": { "remote": "{remote}", "path": "{path}", "modtime": "{modtime}" } },
     "unlock":    { "method": "POST", "path": "remotes/unlock", "body": { "remote": "{remote}", "pin": "{pin}", "ttl": "{ttl}" } },
-    "lock":      { "method": "POST", "path": "remotes/lock",   "body": { "remote": "{remote}" } }
+    "lock":      { "method": "POST", "path": "remotes/lock",   "body": { "remote": "{remote}" } },
+    "copyJob":   { "method": "POST", "path": "operations/copy",  "body": { "remote": "{remote}", "path": "{path}", "destRemote": "{destRemote}", "dest": "{dest}", "async": true } },
+    "moveJob":   { "method": "POST", "path": "operations/move",  "body": { "remote": "{remote}", "path": "{path}", "destRemote": "{destRemote}", "dest": "{dest}", "async": true } },
+    "jobStatus": { "path": "operations/jobs/{jobId}" },
+    "jobCancel": { "method": "DELETE", "path": "operations/jobs/{jobId}" },
+    "uploadCreate": { "method": "POST",   "path": "uploads", "body": { "remote": "{remote}", "path": "{path}", "size": "{size}", "modtime": "{modtime}" } },
+    "uploadChunk":  { "method": "PATCH",  "path": "uploads/{uploadId}" },
+    "uploadStatus": { "path": "uploads/{uploadId}" },
+    "uploadAbort":  { "method": "DELETE", "path": "uploads/{uploadId}" }
   }
 }"#;
 
@@ -327,13 +350,17 @@ mod tests {
     fn old_profiles_get_the_lock_endpoints() {
         let mut v: Value = serde_json::from_str(DEFAULT_JSON).unwrap();
         let eps = v["endpoints"].as_object_mut().unwrap();
-        eps.remove("unlock");
-        eps.remove("lock");
+        for k in OPTIONAL {
+            eps.remove(*k);
+        }
         v.as_object_mut().unwrap().remove("lock");
         let old = v.to_string();
         let a = Adapter::parse(&old).unwrap();
         assert_eq!(a.endpoint("unlock").unwrap().path, "remotes/unlock");
         assert_eq!(a.endpoint("lock").unwrap().method, "POST");
+        assert_eq!(a.endpoint("uploadChunk").unwrap().method, "PATCH");
+        assert_eq!(a.endpoint("jobStatus").unwrap().path, "operations/jobs/{jobId}");
+        assert!(a.endpoint("copyJob").unwrap().body.is_some());
         assert_eq!(a.session_header, "X-Remote-Session");
         assert_eq!(a.backup_header, Some(("X-Rcm-Backup".to_string(), "1".to_string())));
     }

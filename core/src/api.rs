@@ -5,10 +5,11 @@
 //! HTTP library changed. All functions are async: the JNI layer blocks on them from Kotlin worker threads.
 
 use std::future::Future;
+use std::io::SeekFrom;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::header::{
@@ -16,7 +17,7 @@ use reqwest::header::{
 };
 use reqwest::{Client, Method, RequestBuilder, Response, Url};
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::time::timeout;
 use tokio_util::io::ReaderStream;
 
@@ -237,7 +238,7 @@ fn parse_base(base: &str) -> Result<Url> {
 }
 
 /// Full request URL: base + prefix + endpoint path (segments encoded) + query parameters.
-fn request_url(snap: &Snap, ep: &Endpoint, vars: &Vars) -> Result<String> {
+fn request_url(snap: &Snap, ep: &Endpoint, vars: &Vars, extra: &[(String, String)]) -> Result<String> {
     let mut root = parse_base(&snap.base)?;
     root.set_query(None);
     root.set_fragment(None);
@@ -272,6 +273,9 @@ fn request_url(snap: &Snap, ep: &Endpoint, vars: &Vars) -> Result<String> {
         .iter()
         .map(|(k, v)| format!("{}={}", enc_query(k), enc_query(&adapter::sub(v, vars, false))))
         .collect();
+    for (k, v) in extra {
+        query.push(format!("{}={}", enc_query(k), enc_query(v)));
+    }
     if snap.adapter.auth_type == "query" {
         query.push(format!("{}={}", enc_query(&snap.adapter.auth_name), enc_query(&snap.token)));
     }
@@ -283,8 +287,13 @@ fn request_url(snap: &Snap, ep: &Endpoint, vars: &Vars) -> Result<String> {
 }
 
 fn prepare(snap: &Snap, key: &str, vars: &Vars) -> Result<Prepared> {
+    prepare_with(snap, key, vars, &[])
+}
+
+/// Like `prepare`, with extra query parameters.
+fn prepare_with(snap: &Snap, key: &str, vars: &Vars, extra: &[(String, String)]) -> Result<Prepared> {
     let ep = snap.adapter.endpoint(key)?;
-    let url = request_url(snap, &ep, vars)?;
+    let url = request_url(snap, &ep, vars, extra)?;
     let method = Method::from_bytes(ep.method.as_bytes())
         .map_err(|_| Error::io(format!("Invalid HTTP method: {}", ep.method)))?;
     let body = if method == Method::GET || method == Method::HEAD {
@@ -660,10 +669,20 @@ pub async fn list(remote: &str, path: &str) -> Result<Vec<Entry>> {
 }
 
 /// URL for players. The auth header is added by the caller (or is part of the URL for query auth).
-pub fn stream_url(remote: &str, path: &str) -> Result<String> {
+/// `v=<size>-<modTimeMs>` for /stream: the server keys its block cache on it and needs no backend `stat`.
+/// Left out when the size or time is unknown, or when the adapter's `streamVersion` field is empty.
+fn version_query(adapter: &Adapter, version: Option<(i64, i64)>) -> Vec<(String, String)> {
+    let name = adapter.field("streamVersion", "v");
+    match version {
+        Some((size, modified)) if size >= 0 && modified > 0 && !name.is_empty() => vec![(name, format!("{size}-{modified}"))],
+        _ => Vec::new(),
+    }
+}
+
+pub fn stream_url(remote: &str, path: &str, version: Option<(i64, i64)>) -> Result<String> {
     let snap = snapshot();
     let ep = snap.adapter.endpoint("stream")?;
-    request_url(&snap, &ep, &vars(remote, path))
+    request_url(&snap, &ep, &vars(remote, path), &version_query(&snap.adapter, version))
 }
 
 /// Server-generated thumbnail bytes. `None` = not supported for this file type (or too large).
@@ -700,10 +719,17 @@ pub async fn thumbnail(remote: &str, path: &str, tag: &str) -> Result<Option<Vec
 }
 
 /// Streams a remote file to `dest` (the caller renames a `.part` file into place).
-pub async fn download(remote: &str, path: &str, dest: &Path, tag: &str, on_bytes: Option<ByteCb>) -> Result<()> {
+pub async fn download(
+    remote: &str,
+    path: &str,
+    dest: &Path,
+    tag: &str,
+    on_bytes: Option<ByteCb>,
+    version: Option<(i64, i64)>,
+) -> Result<()> {
     ensure_configured()?;
     let snap = snapshot();
-    let p = prepare(&snap, "stream", &vars(remote, path))?;
+    let p = prepare_with(&snap, "stream", &vars(remote, path), &version_query(&snap.adapter, version))?;
     let read = Duration::from_secs(snap.adapter.seconds("read", 60));
     traced(
         &p,
@@ -767,15 +793,29 @@ pub async fn move_(remote: &str, path: &str, dest_remote: &str, dest: &str, tag:
 /// Streams a local file as the request body (never buffered in memory) and keeps its modification time.
 pub async fn upload(remote: &str, path: &str, file: &Path, tag: &str, on_bytes: Option<ByteCb>) -> Result<()> {
     ensure_configured()?;
-    let snap = snapshot();
     let md = tokio::fs::metadata(file).await.map_err(|e| Error::io(format!("{}: {e}", file.display())))?;
-    let len = md.len();
+    let (len, mtime) = (md.len(), mtime_ms(&md));
     let max = max_upload();
     if max > 0 && len as i64 > max {
         return Err(Error::io(format!("Larger than the server limit ({} MB)", max / 1_048_576)));
     }
+    if len >= CHUNK_FROM && CHUNKED.load(Ordering::Relaxed) != 2 {
+        match upload_chunked(remote, path, file, tag, on_bytes.clone(), len, mtime).await {
+            // A server without resumable uploads answers 404 / 405 when the upload is created: use the single PUT.
+            Err(Error::Api { status, .. }) if (status == 404 || status == 405) && CHUNKED.load(Ordering::Relaxed) != 1 => {
+                CHUNKED.store(2, Ordering::Relaxed);
+            }
+            other => return other,
+        }
+    }
+    upload_put(remote, path, file, tag, on_bytes, len, mtime).await
+}
+
+/// One streaming PUT with the whole file as the body (never buffered in memory).
+async fn upload_put(remote: &str, path: &str, file: &Path, tag: &str, on_bytes: Option<ByteCb>, len: u64, mtime: i64) -> Result<()> {
+    let snap = snapshot();
     let mut v = vars(remote, path);
-    v.insert("modtime".into(), Var::Num(mtime_ms(&md)));
+    v.insert("modtime".into(), Var::Num(mtime));
     let p = prepare(&snap, "upload", &v)?;
     let write_secs = snap.adapter.seconds("write", 120) as i64;
     let read_secs = snap.adapter.seconds("upload", 900) as i64;
@@ -838,6 +878,226 @@ pub async fn upload(remote: &str, path: &str, file: &Path, tag: &str, on_bytes: 
     .await
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Server-side copy / move as a background job (progress and cancel)
+
+/// State of a server-side transfer job.
+pub struct JobStatus {
+    /// running | done | error | cancelled
+    pub state: String,
+    pub bytes: i64,
+    pub total_bytes: i64,
+    pub files: i64,
+    pub total_files: i64,
+    /// Bytes per second.
+    pub speed: i64,
+    pub error: String,
+}
+
+fn field_i64(v: &Value, key: &str) -> i64 {
+    v.get(key).map(int_of).unwrap_or(0)
+}
+
+fn job_vars(id: &str) -> Vars {
+    let mut v = Vars::new();
+    v.insert("jobId".into(), Var::Str(id.to_string()));
+    v
+}
+
+/// Starts a copy or move between remotes as a job on the server. `None` = an older server did it right away and the
+/// transfer is already complete.
+pub async fn start_transfer(remote: &str, path: &str, dest_remote: &str, dest: &str, mv: bool, tag: Option<&str>) -> Result<Option<String>> {
+    let reply = call_json(if mv { "moveJob" } else { "copyJob" }, with_dest(remote, path, dest_remote, dest), tag).await?;
+    let key = snapshot().adapter.field("jobId", "job");
+    Ok(reply.get(&key).and_then(Value::as_str).map(|s| s.to_string()))
+}
+
+pub async fn job_status(id: &str) -> Result<JobStatus> {
+    let a = snapshot().adapter;
+    let r = call_json("jobStatus", job_vars(id), None).await?;
+    let text = |k: &str, d: &str| r.get(&a.field(k, d)).and_then(Value::as_str).unwrap_or("").to_string();
+    Ok(JobStatus {
+        state: text("jobState", "state"),
+        bytes: field_i64(&r, &a.field("jobBytes", "bytes")),
+        total_bytes: field_i64(&r, &a.field("jobTotalBytes", "totalBytes")),
+        files: field_i64(&r, &a.field("jobFiles", "files")),
+        total_files: field_i64(&r, &a.field("jobTotalFiles", "totalFiles")),
+        speed: field_i64(&r, &a.field("jobSpeed", "speed")),
+        error: text("jobError", "error"),
+    })
+}
+
+/// Stops a transfer job (best effort).
+pub async fn job_cancel(id: &str) {
+    let _ = call_empty("jobCancel", job_vars(id), None).await;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Resumable (chunked) upload
+
+/// Files from this size on use the resumable upload when the server has it.
+const CHUNK_FROM: u64 = 16 * 1024 * 1024;
+/// Chunks are at most this big (a few can be in memory at once during a backup).
+const CHUNK_MAX: u64 = 4 * 1024 * 1024;
+/// 0 = not known yet, 1 = the server has resumable uploads, 2 = it has not.
+static CHUNKED: AtomicU8 = AtomicU8::new(0);
+
+struct UploadState {
+    offset: u64,
+    state: String,
+    error: String,
+}
+
+fn upload_vars(id: &str) -> Vars {
+    let mut v = Vars::new();
+    v.insert("uploadId".into(), Var::Str(id.to_string()));
+    v
+}
+
+async fn upload_state(id: &str, tag: Option<&str>) -> Result<UploadState> {
+    let a = snapshot().adapter;
+    let r = call_json("uploadStatus", upload_vars(id), tag).await?;
+    let text = |k: &str, d: &str| r.get(&a.field(k, d)).and_then(Value::as_str).unwrap_or("").to_string();
+    Ok(UploadState {
+        offset: field_i64(&r, &a.field("uploadOffset", "offset")).max(0) as u64,
+        state: text("uploadState", "state"),
+        error: text("uploadError", "error"),
+    })
+}
+
+/// Sends one chunk; returns the offset the server has now.
+async fn send_chunk(snap: &Snap, id: &str, offset: u64, body: Vec<u8>, tag: &str) -> Result<u64> {
+    let p = prepare(snap, "uploadChunk", &upload_vars(id))?;
+    let read = Duration::from_secs(snap.adapter.seconds("upload", 900));
+    let reply = traced(
+        &p,
+        with_cancel(Some(tag), async {
+            check_https(&p.url)?;
+            let mut headers = base_headers(snap)?;
+            headers.insert(HeaderName::from_static("upload-offset"), HeaderValue::from(offset));
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+            let rb = client()?.request(p.method.clone(), p.url.as_str()).headers(headers).body(body);
+            let resp = timeout(read, rb.send()).await.map_err(|_| timed_out())?.map_err(net_error)?;
+            if !resp.status().is_success() {
+                return Err(fail(resp).await);
+            }
+            let bytes = read_body(resp, read, Some(1 << 20)).await?;
+            let v: Value = serde_json::from_slice(&bytes).map_err(|e| Error::io(format!("Invalid server response: {e}")))?;
+            Ok::<Value, Error>(v)
+        }),
+    )
+    .await?;
+    Ok(field_i64(&reply, &snap.adapter.field("uploadOffset", "offset")).max(0) as u64)
+}
+
+/// Sends the file chunk by chunk. After a failure it asks the server how far the upload got and continues from there.
+async fn send_chunks(snap: &Snap, id: &str, file: &Path, len: u64, chunk: u64, tag: &str, on_bytes: &Option<ByteCb>) -> Result<()> {
+    let mut f = tokio::fs::File::open(file).await?;
+    let mut offset = 0u64;
+    let mut reported = 0u64;
+    let mut failures = 0u32;
+    while offset < len {
+        let n = chunk.min(len - offset) as usize;
+        f.seek(SeekFrom::Start(offset)).await?;
+        let mut buf = vec![0u8; n];
+        f.read_exact(&mut buf).await?;
+        match send_chunk(snap, id, offset, buf, tag).await {
+            Ok(next) => {
+                failures = 0;
+                offset = next.min(len);
+            }
+            Err(e) if e.is_canceled() => return Err(e),
+            Err(e) => {
+                // A refusal that a retry cannot fix (bad request, no space ...) ends the upload; anything else is retried.
+                let fatal = matches!(&e, Error::Api { status, .. } if ((400..500).contains(status) && ![408, 409, 429].contains(status)) || *status == 507);
+                failures += 1;
+                if fatal || failures > 6 {
+                    return Err(e);
+                }
+                with_cancel(Some(tag), async {
+                    tokio::time::sleep(Duration::from_secs(2 * failures as u64)).await;
+                    Ok::<(), Error>(())
+                })
+                .await?;
+                if let Ok(s) = upload_state(id, Some(tag)).await {
+                    offset = s.offset.min(len);
+                }
+            }
+        }
+        if offset > reported {
+            if let Some(cb) = on_bytes {
+                cb((offset - reported) as i64);
+            }
+            reported = offset;
+        }
+    }
+    Ok(())
+}
+
+/// After the last byte the server hands the file to the remote in the background; wait for the outcome.
+async fn wait_finished(id: &str, tag: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(6 * 3600);
+    let mut failures = 0u32;
+    loop {
+        match upload_state(id, Some(tag)).await {
+            Ok(s) => {
+                failures = 0;
+                match s.state.as_str() {
+                    "done" => return Ok(()),
+                    "error" => {
+                        let message = if s.error.is_empty() { "Upload failed".to_string() } else { s.error };
+                        return Err(Error::Api { status: 502, message });
+                    }
+                    _ => {}
+                }
+            }
+            Err(e) if e.is_canceled() => return Err(e),
+            Err(e) => {
+                failures += 1;
+                if failures > 8 {
+                    return Err(e);
+                }
+            }
+        }
+        if Instant::now() > deadline {
+            return Err(Error::io("timeout"));
+        }
+        with_cancel(Some(tag), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok::<(), Error>(())
+        })
+        .await?;
+    }
+}
+
+async fn upload_chunked(remote: &str, path: &str, file: &Path, tag: &str, on_bytes: Option<ByteCb>, len: u64, mtime: i64) -> Result<()> {
+    let snap = snapshot();
+    let a = snap.adapter.clone();
+    let mut v = vars(remote, path);
+    v.insert("size".into(), Var::Num(len as i64));
+    v.insert("modtime".into(), Var::Num(mtime));
+    let created = call_json("uploadCreate", v, Some(tag)).await?;
+    CHUNKED.store(1, Ordering::Relaxed);
+    let id = created
+        .get(&a.field("uploadId", "id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::io("Unexpected upload response"))?
+        .to_string();
+    let advised = field_i64(&created, &a.field("uploadChunk", "chunkSize")).max(0) as u64;
+    let chunk = if advised == 0 { CHUNK_MAX } else { advised.clamp(256 * 1024, CHUNK_MAX) };
+
+    let result = async {
+        send_chunks(&snap, &id, file, len, chunk, tag, &on_bytes).await?;
+        wait_finished(&id, tag).await
+    }
+    .await;
+    if result.is_err() {
+        // Nobody will continue this upload: free the space it took on the server.
+        let _ = call_empty("uploadAbort", upload_vars(&id), None).await;
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,7 +1110,7 @@ mod tests {
     fn list_url() {
         let s = snap("https://example.com", "tok");
         let ep = s.adapter.endpoint("list").unwrap();
-        let url = request_url(&s, &ep, &vars("mega", "My Photos/a+b.jpg")).unwrap();
+        let url = request_url(&s, &ep, &vars("mega", "My Photos/a+b.jpg"), &[]).unwrap();
         assert_eq!(url, "https://example.com/api/v1/files?remote=mega&path=My%20Photos%2Fa+b.jpg");
     }
 
@@ -858,7 +1118,7 @@ mod tests {
     fn base_with_path_and_thumbnail_id() {
         let s = snap("https://example.com/rc", "tok");
         let ep = s.adapter.endpoint("thumbnail").unwrap();
-        let url = request_url(&s, &ep, &vars("a", "b")).unwrap();
+        let url = request_url(&s, &ep, &vars("a", "b"), &[]).unwrap();
         assert_eq!(url, format!("https://example.com/rc/api/v1/thumbnails/{}", b64url(b"a:b")));
     }
 
@@ -870,7 +1130,7 @@ mod tests {
                 .unwrap(),
         );
         let ep = s.adapter.endpoint("remotes").unwrap();
-        assert_eq!(request_url(&s, &ep, &Vars::new()).unwrap(), "https://example.com/api/v1/remotes?token=tok");
+        assert_eq!(request_url(&s, &ep, &Vars::new(), &[]).unwrap(), "https://example.com/api/v1/remotes?token=tok");
         assert!(s.adapter.auth_header("tok").is_none());
     }
 

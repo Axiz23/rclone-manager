@@ -525,6 +525,7 @@ class FilesActivity : BaseActivity() {
             }
             Entry.K_VIDEO -> {
                 MediaHolder.videos = shown.filter { it.kind == Entry.K_VIDEO }.map { it.name }
+                MediaHolder.videoInfo = shown.filter { it.kind == Entry.K_VIDEO }.associateBy { it.name }
                 startActivity(
                     Intent(this, PlayerActivity::class.java)
                         .putExtra("remote", remote).putExtra("dir", loc.path).putExtra("name", e.name)
@@ -558,8 +559,8 @@ class FilesActivity : BaseActivity() {
                         if (err == null) load() else toast(err)
                     }
                 }
-                4 -> { pendingPick = { d -> MediaActions.copyMove(this, src, e.name, d, false, e.isDir) { load() } }; folderPicker.launch(Unit) }
-                5 -> { pendingPick = { d -> MediaActions.copyMove(this, src, e.name, d, true, e.isDir) { load() } }; folderPicker.launch(Unit) }
+                4 -> { pendingPick = { d -> MediaActions.copyMove(this, src, e.name, d, false, e.isDir, e.size, e.modified) { load() } }; folderPicker.launch(Unit) }
+                5 -> { pendingPick = { d -> MediaActions.copyMove(this, src, e.name, d, true, e.isDir, e.size, e.modified) { load() } }; folderPicker.launch(Unit) }
                 6 -> MediaActions.backup(this, src, e.name) { cb -> pendingPick = cb; folderPicker.launch(Unit) }
                 7 -> MediaActions.delete(this, src, e.name, e.isDir) { load() }
             }

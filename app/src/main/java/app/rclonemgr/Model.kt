@@ -44,6 +44,7 @@ class Entry(val name: String, val size: Long, val isDir: Boolean, val modified: 
 object MediaHolder {
     @Volatile var names: List<String> = emptyList()    // images in the current folder
     @Volatile var videos: List<String> = emptyList()   // videos in the current folder
+    @Volatile var videoInfo: Map<String, Entry> = emptyMap()   // the same videos with size/date (for the server's block cache)
     @Volatile var images: List<Entry> = emptyList()    // images in the current folder (with size/date for cache keys)
     @Volatile var changed = false                      // a viewer deleted/moved something -> file list must reload
 }

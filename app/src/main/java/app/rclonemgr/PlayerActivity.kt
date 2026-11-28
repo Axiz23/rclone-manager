@@ -244,7 +244,7 @@ class PlayerActivity : BaseActivity() {
         if (local) {
             start(MediaItem.fromUri(Uri.fromFile(File(dir, name))))
         } else {
-            val u = Api.streamUrl(remote, curLoc().child(name).path)
+            val u = Api.streamUrl(remote, curLoc().child(name).path, MediaHolder.videoInfo[name])
             curUrl = u
             prefetched = false
             fallback = 0

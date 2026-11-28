@@ -112,13 +112,15 @@ object Api {
     }
 
     /** URL for players; auth is added by [playerClient] (header) or is part of the URL (query auth). */
-    fun streamUrl(remote: String, path: String): String =
-        Core.string("streamUrl", Core.args("remote" to remote, "path" to path)) ?: throw IOException("No stream URL")
+    fun streamUrl(remote: String, path: String, e: Entry? = null): String =
+        Core.string("streamUrl", Core.args("remote" to remote, "path" to path, "size" to e?.size, "modified" to e?.modified))
+            ?: throw IOException("No stream URL")
 
-    fun download(remote: String, path: String, dest: File, tag: Any, cb: ((Long) -> Unit)? = null) {
+    /** [size] and [modified] (ms) of the file, when known, let the server use its block cache without a backend lookup. */
+    fun download(remote: String, path: String, dest: File, tag: Any, size: Long = -1, modified: Long = 0, cb: ((Long) -> Unit)? = null) {
         Core.run(
             "download",
-            Core.args("remote" to remote, "path" to path, "dest" to dest.path, "tag" to tag.toString()),
+            Core.args("remote" to remote, "path" to path, "dest" to dest.path, "tag" to tag.toString(), "size" to size, "modified" to modified),
             object : CoreListener() {
                 override fun onBytes(n: Long) { cb?.invoke(n) }
             }

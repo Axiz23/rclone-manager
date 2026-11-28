@@ -36,8 +36,12 @@ impl Events for JniEvents {
         self.call("onBytes", "(J)V", &[JValue::Long(n)]);
     }
 
-    fn on_progress(&self, done: i64, total: i64) {
-        self.call("onProgress", "(JJ)V", &[JValue::Long(done), JValue::Long(total)]);
+    fn on_progress(&self, done: i64, total: i64, files_done: i64, files_total: i64, speed: i64) {
+        self.call(
+            "onProgress",
+            "(JJJJJ)V",
+            &[JValue::Long(done), JValue::Long(total), JValue::Long(files_done), JValue::Long(files_total), JValue::Long(speed)],
+        );
     }
 
     fn on_backup(&self, uploaded: i64, failed: i64, bytes: i64) {

@@ -59,9 +59,10 @@ object MediaActions {
         }.start()
     }
 
-    fun copyMove(a: Activity, src: Loc, name: String, dst: Loc, cut: Boolean, isDir: Boolean = false, onDone: () -> Unit) {
+    /** [size] / [modified] of the entry (0 = unknown) give the progress dialog a total. */
+    fun copyMove(a: Activity, src: Loc, name: String, dst: Loc, cut: Boolean, isDir: Boolean = false, size: Long = 0L, modified: Long = 0L, onDone: () -> Unit) {
         OpRunner.run(a, if (cut) "Moving…" else "Copying…", { c, p ->
-            Ops.paste(src, Entry(name, 0L, isDir), dst, cut, c, p)
+            Ops.paste(src, Entry(name, size, isDir, modified), dst, cut, c, p)
         }) { err ->
             if (err == null) {
                 MediaHolder.changed = true

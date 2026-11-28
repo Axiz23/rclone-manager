@@ -248,7 +248,7 @@ class ImageActivity : BaseActivity() {
                 h.conn = tag
                 tags.add(tag)
                 try {
-                    Api.download(remote, rp, part, tag)
+                    Api.download(remote, rp, part, tag, e.size, e.modified)
                     if (!part.renameTo(f)) throw java.io.IOException("Cannot store the photo")
                     last = null
                     break

@@ -21,8 +21,11 @@ open class CoreListener {
     /** [n] more bytes were transferred. */
     open fun onBytes(n: Long) {}
 
-    /** File operation progress: [done] of [total] bytes (total is 0 when unknown). */
-    open fun onProgress(done: Long, total: Long) {}
+    /**
+     * File operation progress: [done] of [total] bytes and [filesDone] of [filesTotal] files, at [speed] bytes per
+     * second. A total of 0 means unknown.
+     */
+    open fun onProgress(done: Long, total: Long, filesDone: Long, filesTotal: Long, speed: Long) {}
 
     /** Backup counters. */
     open fun onBackup(uploaded: Long, failed: Long, bytes: Long) {}

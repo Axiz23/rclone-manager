@@ -24,8 +24,8 @@ pub struct Entry {
 pub trait Events: Send + Sync {
     /// `n` more bytes were transferred.
     fn on_bytes(&self, _n: i64) {}
-    /// Aggregated file-operation progress (total is 0 when unknown).
-    fn on_progress(&self, _done: i64, _total: i64) {}
+    /// File-operation progress: bytes, files and the current speed in bytes per second (totals are 0 when unknown).
+    fn on_progress(&self, _done: i64, _total: i64, _files_done: i64, _files_total: i64, _speed: i64) {}
     /// Backup progress counters.
     fn on_backup(&self, _uploaded: i64, _failed: i64, _bytes: i64) {}
 }

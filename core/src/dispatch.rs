@@ -33,6 +33,17 @@ fn b(a: &Value, k: &str) -> bool {
     a.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// (size, modification time in ms) of a file when the caller knows both: lets the server skip a backend lookup.
+fn version(a: &Value) -> Option<(i64, i64)> {
+    let size = a.get("size")?.as_i64()?;
+    let modified = a.get("modified")?.as_i64()?;
+    if size >= 0 && modified > 0 {
+        Some((size, modified))
+    } else {
+        None
+    }
+}
+
 fn bytes_cb(events: &Sink) -> Option<ByteCb> {
     events.clone().map(|e| -> ByteCb { Arc::new(move |n| e.on_bytes(n)) })
 }
@@ -96,10 +107,10 @@ pub fn dispatch(method: &str, args: &str, events: Sink) -> Result<Value> {
             Ok(Value::Null)
         }
         "list" => to_value(&block_on(api::list(&s(&a, "remote"), &s(&a, "path")))?),
-        "streamUrl" => Ok(json!(api::stream_url(&s(&a, "remote"), &s(&a, "path"))?)),
+        "streamUrl" => Ok(json!(api::stream_url(&s(&a, "remote"), &s(&a, "path"), version(&a))?)),
         "download" => {
             let dest = s(&a, "dest");
-            block_on(api::download(&s(&a, "remote"), &s(&a, "path"), Path::new(&dest), &s(&a, "tag"), bytes_cb(&events)))?;
+            block_on(api::download(&s(&a, "remote"), &s(&a, "path"), Path::new(&dest), &s(&a, "tag"), bytes_cb(&events), version(&a)))?;
             Ok(Value::Null)
         }
 
@@ -146,7 +157,7 @@ pub fn dispatch(method: &str, args: &str, events: Sink) -> Result<Value> {
         }
         "ops.delete" => {
             let dir = Loc { remote: os(&a, "remote"), path: s(&a, "dir") };
-            block_on(ops::delete(&dir, &s(&a, "name"), b(&a, "isDir")))?;
+            block_on(ops::delete(&dir, &s(&a, "name"), b(&a, "isDir"), events))?;
             Ok(Value::Null)
         }
         "ops.rename" => {
@@ -157,7 +168,7 @@ pub fn dispatch(method: &str, args: &str, events: Sink) -> Result<Value> {
         "ops.paste" => {
             let src = Loc { remote: os(&a, "remote"), path: s(&a, "dir") };
             let dst = Loc { remote: os(&a, "dstRemote"), path: s(&a, "dstDir") };
-            block_on(ops::paste(&src, &s(&a, "name"), b(&a, "isDir"), i(&a, "size"), &dst, b(&a, "cut"), events))?;
+            block_on(ops::paste(&src, &s(&a, "name"), b(&a, "isDir"), i(&a, "size"), i(&a, "modified"), &dst, b(&a, "cut"), events))?;
             Ok(Value::Null)
         }
 
