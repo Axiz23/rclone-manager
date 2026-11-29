@@ -17,7 +17,7 @@ object Dialogs {
         val et = v.findViewById<TextInputEditText>(R.id.input)
         til.hint = "PIN"
         til.endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
-        et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD   // digits only: a PIN
         val dlg = MaterialAlertDialogBuilder(a)
             .setTitle("Unlock $remote")
             .setView(v)

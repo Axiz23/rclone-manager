@@ -8,7 +8,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * goes through the server API (server-to-server copies run on the server, no data passes through the phone).
  */
 /** What a running file operation reports. Totals of 0 mean "not known (yet)". */
-class OpProgress(val done: Long, val total: Long, val filesDone: Long, val filesTotal: Long, val speed: Long)
+class OpProgress(
+    val done: Long,
+    val total: Long,
+    val filesDone: Long,
+    val filesTotal: Long,
+    val speed: Long,
+    /** Batches only: the item being processed, the overall position (0..1, -1 = none) and the "2 / 5 items" text. */
+    val label: String? = null,
+    val overall: Double = -1.0,
+    val countText: String? = null
+)
 
 object Ops {
     /** Cancel tag: `Api.cancel(TAG)` aborts the running operation. */

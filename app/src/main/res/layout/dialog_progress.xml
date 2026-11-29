@@ -16,6 +16,16 @@
         android:indeterminate="true"
         app:trackCornerRadius="4dp" />
 
+    <TextView
+        android:id="@+id/label"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:ellipsize="middle"
+        android:singleLine="true"
+        android:textAppearance="?attr/textAppearanceBodyMedium"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/row"
         android:layout_width="match_parent"

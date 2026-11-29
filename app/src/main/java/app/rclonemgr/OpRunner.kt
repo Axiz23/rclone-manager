@@ -25,6 +25,7 @@ object OpRunner {
         val view = LayoutInflater.from(a).inflate(R.layout.dialog_progress, null)
         val bar = view.findViewById<LinearProgressIndicator>(R.id.bar)
         val row = view.findViewById<View>(R.id.row)
+        val labelTv = view.findViewById<TextView>(R.id.label)
         val filesTv = view.findViewById<TextView>(R.id.files)
         val speedTv = view.findViewById<TextView>(R.id.speed)
         val bytesTv = view.findViewById<TextView>(R.id.bytes)
@@ -37,7 +38,13 @@ object OpRunner {
 
         fun render(p: OpProgress) {
             // files and speed share one line; the line disappears when there is nothing to say
-            filesTv.text = if (p.filesTotal > 0) "${p.filesDone} / ${p.filesTotal} ${if (p.filesTotal == 1L) "file" else "files"}" else ""
+            labelTv.text = p.label ?: ""
+            labelTv.visibility = if (p.label == null) View.GONE else View.VISIBLE
+            filesTv.text = when {
+                p.countText != null -> p.countText
+                p.filesTotal > 0 -> "${p.filesDone} / ${p.filesTotal} ${if (p.filesTotal == 1L) "file" else "files"}"
+                else -> ""
+            }
             speedTv.text = if (p.speed > 0) Formatter.formatShortFileSize(a, p.speed) + "/s" else ""
             row.visibility = if (filesTv.text.isEmpty() && speedTv.text.isEmpty()) View.GONE else View.VISIBLE
             bytesTv.text = when {
@@ -45,8 +52,9 @@ object OpRunner {
                 p.done > 0 -> Formatter.formatShortFileSize(a, p.done)
                 else -> "Working…"
             }
-            // the bar follows bytes, or files when the bytes are not known; otherwise it keeps moving
+            // the bar follows the batch position, else bytes, else files; without any of them it keeps moving
             val fraction = when {
+                p.overall >= 0 -> p.overall
                 p.total > 0 -> p.done.toDouble() / p.total
                 p.filesTotal > 0 -> p.filesDone.toDouble() / p.filesTotal
                 else -> -1.0

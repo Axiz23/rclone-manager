@@ -68,6 +68,10 @@ class FilesActivity : BaseActivity() {
     private var shown: List<Entry> = emptyList()
     private var query = ""
     private val selected = LinkedHashSet<String>()
+    private var selecting = false          // multi-select mode (long-press a file or folder)
+    /** The folder the list on screen belongs to. While another folder loads, `loc` already points there. */
+    private var listLoc: Loc? = null
+    private var loading = false
     private var permShown = false
     private var loadId = 0
     private val ioList = Executors.newFixedThreadPool(2)
@@ -101,7 +105,7 @@ class FilesActivity : BaseActivity() {
         pickMode = intent.getBooleanExtra("pick", false)
         if (pickMode) setupPickBar()
 
-        adapter = FileAdapter({ loc }, { selected }, { !pickMode }, { open(it) }, { onItemLong(it) }, { e, v -> showItemMenu(e, v) })
+        adapter = FileAdapter({ listLoc ?: loc }, { selected }, { !pickMode }, { onItemClick(it) }, { onItemLong(it) }, { e, v -> showItemMenu(e, v) })
         rv.adapter = adapter
         rv.setHasFixedSize(true)
         findViewById<FastScrollView>(R.id.fastScroll).attach(rv)
@@ -141,11 +145,12 @@ class FilesActivity : BaseActivity() {
 
     // ------------------------------------------------------------------ navigation
 
-    private fun onNavIcon() { drawer.openDrawer(GravityCompat.START) }
+    private fun onNavIcon() { if (selecting) exitSelection() else drawer.openDrawer(GravityCompat.START) }
 
     private fun onBack() {
         when {
             drawer.isDrawerOpen(GravityCompat.START) -> drawer.closeDrawer(GravityCompat.START)
+            selecting -> exitSelection()
             searchItem?.isActionViewExpanded == true -> searchItem?.collapseActionView()
             else -> { val p = parentOf(loc); if (p != null) navigate(p) else finish() }
         }
@@ -164,11 +169,20 @@ class FilesActivity : BaseActivity() {
     }
 
     private fun navigate(l: Loc) {
+        if (l == loc && loading) return   // a fast second tap on the folder that is already opening
         searchItem?.collapseActionView()
         loc = l
         selected.clear()
+        if (selecting) { selecting = false; setMode(false) }
+        if (l.remote != null) {
+            // The old list belongs to another folder: do not leave it clickable while the new one loads (a second tap
+            // on it would open the folder inside the folder that is just opening).
+            entries = emptyList(); shown = emptyList(); listLoc = null
+            adapter.submit(emptyList(), Prefs.grid(this))
+        }
         buildCrumbs()
         updatePickBar()
+        updateTitle()
         navAdapter.notifyDataSetChanged()
         load(true)
     }
@@ -284,11 +298,22 @@ class FilesActivity : BaseActivity() {
 
     // ------------------------------------------------------------------ toolbar / menu
 
+    /** Rebuilds the toolbar for the current mode: normal, or multi-select (`selecting`). */
     private fun setMode(@Suppress("UNUSED_PARAMETER") sel: Boolean) {
         tb.menu.clear()
-        tb.inflateMenu(R.menu.files_main)
-        tb.setNavigationIcon(R.drawable.ic_menu)
-        setupSearch()
+        if (selecting) {
+            searchItem = null
+            tb.inflateMenu(R.menu.files_select)
+            tb.setNavigationIcon(R.drawable.ic_close)
+        } else {
+            tb.inflateMenu(R.menu.files_main)
+            tb.setNavigationIcon(R.drawable.ic_menu)
+            setupSearch()
+            if (query.isNotEmpty()) {   // a search was active before selecting: show it again
+                searchItem?.expandActionView()
+                (searchItem?.actionView as? SearchView)?.setQuery(query, false)
+            }
+        }
         syncMenu()
         updateTitle()
     }
@@ -310,11 +335,18 @@ class FilesActivity : BaseActivity() {
 
     private fun syncMenu() {
         tb.menu.findItem(R.id.action_show_hidden)?.isChecked = Prefs.showHidden(this)
+        tb.menu.findItem(R.id.action_select_all)?.title =
+            if (shown.isNotEmpty() && selected.size == shown.size) "Deselect all" else "Select all"
     }
 
     private fun updateTitle() {
+        if (selecting) {
+            tb.title = "${selected.size} selected"
+            tb.subtitle = "of ${shown.size}"
+            return
+        }
         tb.title = titleOf(loc)
-        tb.subtitle = if (shown.size == 1) "1 item" else "${shown.size} items"
+        tb.subtitle = if (listLoc == null) null else if (shown.size == 1) "1 item" else "${shown.size} items"
     }
 
     private fun onMenu(id: Int): Boolean {
@@ -323,7 +355,10 @@ class FilesActivity : BaseActivity() {
             R.id.action_show_hidden -> { Prefs.setShowHidden(this, !Prefs.showHidden(this)); applyFilter() }
             R.id.action_refresh -> load()
             R.id.action_copy_path -> copyPath()
-            // TODO(selection mode): menu branches for cut / copy / delete / rename / select all
+            R.id.action_select_all -> toggleSelectAll()
+            R.id.action_sel_copy -> selectionPaste(false)
+            R.id.action_sel_move -> selectionPaste(true)
+            R.id.action_sel_delete -> selectionDelete()
             else -> return false
         }
         syncMenu()
@@ -415,6 +450,7 @@ class FilesActivity : BaseActivity() {
         selected.retainAll(l.map { it.name }.toSet())
         adapter.submit(l, Prefs.grid(this))
         updateTitle()
+        if (selecting) { if (selected.isEmpty()) exitSelection() else syncMenu() }   // the list changed under the selection
         showState(if (l.isEmpty()) (if (q.isEmpty()) "This folder is empty" else "No results") else null)
     }
 
@@ -427,7 +463,7 @@ class FilesActivity : BaseActivity() {
     private fun showPermission() {
         permShown = true
         swipe.isRefreshing = false
-        entries = emptyList(); shown = emptyList()
+        entries = emptyList(); shown = emptyList(); listLoc = null; loading = false
         adapter.submit(emptyList(), Prefs.grid(this))
         stateBox.visibility = View.VISIBLE
         stateText.text = "Allow access to all files to browse this device's storage."
@@ -441,7 +477,7 @@ class FilesActivity : BaseActivity() {
 
     private fun showConnect() {
         swipe.isRefreshing = false
-        entries = emptyList(); shown = emptyList()
+        entries = emptyList(); shown = emptyList(); listLoc = null; loading = false
         adapter.submit(emptyList(), Prefs.grid(this))
         stateBox.visibility = View.VISIBLE
         stateText.text = "Connect to your server to browse remotes."
@@ -457,6 +493,7 @@ class FilesActivity : BaseActivity() {
         if (l.remote == null && !Environment.isExternalStorageManager()) { showPermission(); return }
         if (l.remote != null && !Api.configured()) { showConnect(); return }
         permShown = false
+        loading = true
         swipe.isRefreshing = true
         showState(null)
         Thumbs.cancelAll()
@@ -464,7 +501,7 @@ class FilesActivity : BaseActivity() {
             try {
                 if (l.remote != null) {   // show the cached listing right away, then refresh it
                     DiskCache.getList(this, l.remote, l.path)?.let { cached ->
-                        ui.post { if (id == loadId && entries.isEmpty()) { entries = cached; applyFilter() } }
+                        ui.post { if (id == loadId && entries.isEmpty()) { entries = cached; listLoc = l; applyFilter() } }
                     }
                 }
                 val list: List<Entry>
@@ -478,6 +515,8 @@ class FilesActivity : BaseActivity() {
                 ui.post {
                     if (id == loadId) {
                         entries = list
+                        listLoc = l
+                        loading = false
                         swipe.isRefreshing = false
                         applyFilter()
                         if (reset) rv.scrollToPosition(0)
@@ -487,6 +526,7 @@ class FilesActivity : BaseActivity() {
                 if (Api.isLocked(ex) && l.remote != null) {   // locked, or the session ran out: ask for the PIN again
                     ui.post {
                         if (id == loadId) {
+                            loading = false
                             swipe.isRefreshing = false
                             Remotes.markClosed(l.remote)
                             buildNav()
@@ -498,8 +538,10 @@ class FilesActivity : BaseActivity() {
                 }
                 ui.post {
                     if (id == loadId) {
+                        loading = false
                         swipe.isRefreshing = false
                         entries = emptyList()
+                        listLoc = l
                         applyFilter()
                         ClientLog.w("Files", "List ${l.remote ?: "device"}:${l.path} failed: ${ex.message}")
                         showState(ex.message ?: "Error")
@@ -510,9 +552,10 @@ class FilesActivity : BaseActivity() {
     }
 
     private fun open(e: Entry) {
-        val remote = loc.remote ?: ""
+        val base = listLoc ?: return   // resolve against the folder the list belongs to, not the one that is loading
+        val remote = base.remote ?: ""
         when (e.kind) {
-            Entry.K_DIR -> navigate(loc.child(e.name))
+            Entry.K_DIR -> navigate(base.child(e.name))
             Entry.K_IMAGE -> {
                 val imgs = shown.filter { it.kind == Entry.K_IMAGE }
                 val names = imgs.map { it.name }
@@ -520,7 +563,7 @@ class FilesActivity : BaseActivity() {
                 MediaHolder.images = imgs
                 startActivity(
                     Intent(this, ImageActivity::class.java)
-                        .putExtra("remote", remote).putExtra("dir", loc.path).putExtra("index", names.indexOf(e.name))
+                        .putExtra("remote", remote).putExtra("dir", base.path).putExtra("index", names.indexOf(e.name))
                 )
             }
             Entry.K_VIDEO -> {
@@ -528,18 +571,83 @@ class FilesActivity : BaseActivity() {
                 MediaHolder.videoInfo = shown.filter { it.kind == Entry.K_VIDEO }.associateBy { it.name }
                 startActivity(
                     Intent(this, PlayerActivity::class.java)
-                        .putExtra("remote", remote).putExtra("dir", loc.path).putExtra("name", e.name)
+                        .putExtra("remote", remote).putExtra("dir", base.path).putExtra("name", e.name)
                 )
             }
             else -> toast("No built-in viewer for this file type")
         }
     }
 
-    // Long-press selection mode is not built yet (planned, see PROJECT_CONTEXT.md).
-    private fun onItemLong(@Suppress("UNUSED_PARAMETER") e: Entry) {}
+    // ------------------------------------------------------------------ selection
+
+    private fun onItemClick(e: Entry) { if (selecting) toggle(e) else open(e) }
+
+    /** Long press starts multi-select (and toggles the item once it is on). */
+    private fun onItemLong(e: Entry) {
+        if (pickMode || listLoc == null) return
+        if (selecting) { toggle(e); return }
+        selecting = true
+        selected.add(e.name)
+        setMode(true)
+        rebindAll()
+    }
+
+    private fun toggle(e: Entry) {
+        if (!selected.remove(e.name)) selected.add(e.name)
+        if (selected.isEmpty()) { exitSelection(); return }
+        val pos = adapter.items.indexOfFirst { it.name == e.name }
+        if (pos >= 0) adapter.notifyItemChanged(pos)
+        updateTitle()
+        syncMenu()
+    }
+
+    private fun exitSelection() {
+        selected.clear()
+        selecting = false
+        setMode(false)
+        rebindAll()
+    }
+
+    /** Every visible row must be redrawn: checks, background and the per-item menu button change with the mode. */
+    private fun rebindAll() = adapter.notifyItemRangeChanged(0, adapter.itemCount)
+
+    /** "Select all" in the top menu; when everything is selected it becomes "Deselect all". */
+    private fun toggleSelectAll() {
+        if (pickMode || listLoc == null) return
+        if (shown.isEmpty()) { toast("Nothing to select"); return }
+        if (selecting && selected.size == shown.size) { exitSelection(); return }
+        selected.addAll(shown.map { it.name })
+        if (!selecting) { selecting = true; setMode(true) }
+        rebindAll()
+        updateTitle()
+        syncMenu()
+    }
+
+    private fun selectedEntries(): List<Entry> = shown.filter { it.name in selected }
+
+    private fun selectionPaste(cut: Boolean) {
+        val src = listLoc ?: return
+        val items = selectedEntries()
+        if (items.isEmpty()) return
+        pendingPick = { d -> Batch.paste(this, src, items, d, cut) { afterBatch() } }
+        folderPicker.launch(Unit)
+    }
+
+    private fun selectionDelete() {
+        val src = listLoc ?: return
+        val items = selectedEntries()
+        if (items.isEmpty()) return
+        Batch.delete(this, src, items) { afterBatch() }
+    }
+
+    private fun afterBatch() {
+        if (selecting) exitSelection()
+        load()
+    }
+
     /** The three-dot menu on every file and folder. */
     private fun showItemMenu(e: Entry, v: View) {
-        val src = loc
+        val src = listLoc ?: return
         val pm = PopupMenu(this, v, Gravity.END)
         pm.setForceShowIcon(true)
         val m = pm.menu

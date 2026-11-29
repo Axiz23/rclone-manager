@@ -11,6 +11,7 @@
         android:icon="@drawable/ic_sort"
         android:title="View and sort"
         app:showAsAction="always" />
+    <item android:id="@+id/action_select_all" android:title="Select all" app:showAsAction="never" />
     <item android:id="@+id/action_refresh" android:title="Refresh" app:showAsAction="never" />
     <item android:id="@+id/action_show_hidden" android:checkable="true" android:title="Show hidden files" app:showAsAction="never" />
     <item android:id="@+id/action_copy_path" android:title="Copy path" app:showAsAction="never" />
