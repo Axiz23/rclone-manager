@@ -40,6 +40,11 @@ object Ops {
         Core.run("ops.mkdir", at(dir, "name" to name))
     }
 
+    /** Creates an empty file in [dir]. */
+    fun newFile(dir: Loc, name: String) {
+        Core.run("ops.newfile", at(dir, "name" to name))
+    }
+
     fun delete(dir: Loc, e: Entry, cancel: AtomicBoolean, progress: (OpProgress) -> Unit) {
         check(cancel)
         Core.run("ops.delete", at(dir, "name" to e.name, "isDir" to e.isDir), listener(progress))

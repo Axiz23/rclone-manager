@@ -3,6 +3,7 @@ package app.rclonemgr
 import android.app.Activity
 import android.content.DialogInterface
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.widget.Toast
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
@@ -18,6 +19,7 @@ object Dialogs {
         til.hint = "PIN"
         til.endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
         et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD   // digits only: a PIN
+        et.transformationMethod = PasswordTransformationMethod.getInstance()                     // hidden until the eye is tapped
         val dlg = MaterialAlertDialogBuilder(a)
             .setTitle("Unlock $remote")
             .setView(v)
@@ -32,7 +34,11 @@ object Dialogs {
                 btn.isEnabled = false
                 til.error = null
                 Thread {
-                    val err = try { Api.unlock(a, remote, p); null } catch (e: Exception) { e.message ?: "Unlock failed" }
+                    val err = try {
+                        Api.unlock(a, remote, p)
+                        PinVault.save(a, Prefs.serverUrl(a), remote, p)   // accepted: keep it for scheduled backups
+                        null
+                    } catch (e: Exception) { e.message ?: "Unlock failed" }
                     a.runOnUiThread {
                         if (a.isDestroyed) return@runOnUiThread
                         if (err == null) { dlg.dismiss(); onUnlocked() } else { btn.isEnabled = true; til.error = err }

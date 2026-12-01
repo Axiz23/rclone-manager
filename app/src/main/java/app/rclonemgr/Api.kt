@@ -93,6 +93,11 @@ object Api {
         Core.run("session.unlock", Core.args("remote" to remote, "pin" to pin, "ttl" to Prefs.lockMinutes(ctx) * 60L))
     }
 
+    /** Locks one remote again (the others stay as they are). */
+    fun lockRemote(remote: String) {
+        Core.run("session.lock", Core.args("remote" to remote))
+    }
+
     /** Locks every remote again. Transfers that are already running are not interrupted. */
     fun lockAll() {
         Core.run("session.lock", Core.args("remote" to null))

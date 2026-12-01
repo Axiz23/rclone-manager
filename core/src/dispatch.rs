@@ -155,6 +155,11 @@ pub fn dispatch(method: &str, args: &str, events: Sink) -> Result<Value> {
             block_on(ops::mkdir(&dir, &s(&a, "name")))?;
             Ok(Value::Null)
         }
+        "ops.newfile" => {
+            let dir = Loc { remote: os(&a, "remote"), path: s(&a, "dir") };
+            block_on(ops::new_file(&dir, &s(&a, "name")))?;
+            Ok(Value::Null)
+        }
         "ops.delete" => {
             let dir = Loc { remote: os(&a, "remote"), path: s(&a, "dir") };
             block_on(ops::delete(&dir, &s(&a, "name"), b(&a, "isDir"), events))?;
@@ -191,6 +196,15 @@ pub fn dispatch(method: &str, args: &str, events: Sink) -> Result<Value> {
             Ok(Value::Null)
         }
         "joblog.read" => Ok(json!(logs::job_read(&s(&a, "id"), i(&a, "limit").max(0) as usize)?)),
+        "joblog.append" => {
+            let lines: Vec<String> = a
+                .get("lines")
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(|x| x.as_str().map(|t| t.to_string())).collect())
+                .unwrap_or_default();
+            logs::job_append(&s(&a, "id"), &lines)?;
+            Ok(Value::Null)
+        }
         "joblog.clear" => {
             logs::job_clear(&s(&a, "id"))?;
             Ok(Value::Null)

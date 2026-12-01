@@ -99,6 +99,7 @@ class BackupService : Service() {
             stopped -> "Cancelled"
             code == 0 -> "Success"
             code == 1 -> "Finished with errors (see log)"
+            code == BackupRunner.PIN_NEEDED -> "PIN needed — open the remote in the app once"
             else -> "Failed (code $code)"
         }
         JobStore.save(this, job)

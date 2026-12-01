@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Debug
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.text.format.Formatter
 import android.view.View
 import android.view.ViewGroup
@@ -71,12 +72,15 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun field(box: LinearLayout, hint: String, initial: String, type: Int, password: Boolean): TextInputEditText {
-        val til = TextInputLayout(this).apply {
-            this.hint = hint
-            if (password) endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
-        }
-        val et = TextInputEditText(til.context).apply { setText(initial); inputType = type; setSingleLine() }
+        val til = TextInputLayout(this).apply { this.hint = hint }
+        // setSingleLine() installs its own transformation method, so it must come BEFORE the input type: after it, a
+        // password field would show its text in the clear.
+        val et = TextInputEditText(til.context).apply { setSingleLine(); inputType = type; setText(initial) }
         til.addView(et, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        if (password) {
+            til.endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
+            et.transformationMethod = PasswordTransformationMethod.getInstance()   // hidden by default; the eye shows it
+        }
         box.addView(til, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         return et
     }
@@ -136,6 +140,16 @@ class SettingsActivity : BaseActivity() {
                     summary.text = label()
                     d.dismiss()
                 }
+                .setNegativeButton("Cancel", null)
+                .show()
+        })
+        row("Saved PINs", "Used by scheduled backups; each is kept encrypted in the Android Keystore", {
+            val n = PinVault.count(this)
+            if (n == 0) Toast.makeText(this, "No PIN is saved", Toast.LENGTH_SHORT).show()
+            else MaterialAlertDialogBuilder(this)
+                .setTitle("Forget saved PINs?")
+                .setMessage("$n saved. Backups of locked remotes will then need the PIN entered in the app once more.")
+                .setPositiveButton("Forget") { _, _ -> PinVault.forgetAll(this); Toast.makeText(this, "Saved PINs removed", Toast.LENGTH_SHORT).show() }
                 .setNegativeButton("Cancel", null)
                 .show()
         })

@@ -355,6 +355,8 @@ class FilesActivity : BaseActivity() {
             R.id.action_show_hidden -> { Prefs.setShowHidden(this, !Prefs.showHidden(this)); applyFilter() }
             R.id.action_refresh -> load()
             R.id.action_copy_path -> copyPath()
+            R.id.action_new_file -> newItem(false)
+            R.id.action_new_folder -> newItem(true)
             R.id.action_select_all -> toggleSelectAll()
             R.id.action_sel_copy -> selectionPaste(false)
             R.id.action_sel_move -> selectionPaste(true)
@@ -621,6 +623,27 @@ class FilesActivity : BaseActivity() {
         rebindAll()
         updateTitle()
         syncMenu()
+    }
+
+    /** "New file" / "New folder" in the top menu (also while files are selected: the selection stays). */
+    private fun newItem(folder: Boolean) {
+        val base = listLoc ?: return
+        Dialogs.prompt(this, if (folder) "New folder" else "New file", "Name", if (folder) "New folder" else "untitled.txt", "Create") { name ->
+            when {
+                name == "." || name == ".." -> toast("Invalid name")
+                entries.any { it.name == name } -> toast("\"$name\" already exists")
+                else -> Thread {
+                    val err = try {
+                        if (folder) Ops.mkdir(base, name) else Ops.newFile(base, name)
+                        null
+                    } catch (e: Exception) { e.message ?: "Error" }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        if (err == null) load() else toast(err)
+                    }
+                }.start()
+            }
+        }
     }
 
     private fun selectedEntries(): List<Entry> = shown.filter { it.name in selected }

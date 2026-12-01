@@ -190,6 +190,30 @@ fn delete_local_tree(root: &Path, name: &str, tok: &CancellationToken, prog: &Pr
     fs::remove_dir(root).map_err(|_| Error::io(format!("Cannot delete {name}")))
 }
 
+/// Creates an empty file (on the device, or on a remote by uploading an empty one). The caller checks that the name is
+/// free for remotes; on the device an existing file is never overwritten.
+pub async fn new_file(dir: &Loc, name: &str) -> Result<()> {
+    match &dir.remote {
+        None => {
+            let f = Path::new(&dir.path).join(name);
+            fs::OpenOptions::new().write(true).create_new(true).open(&f).map(|_| ()).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    Error::io(format!("\"{name}\" already exists"))
+                } else {
+                    Error::io("Cannot create file")
+                }
+            })
+        }
+        Some(r) => {
+            let tmp = crate::state::paths()?.cache.join(format!("empty-{}", now_ms()));
+            tokio::fs::write(&tmp, b"").await?;
+            let result = api::upload(r, &dir.child(name), &tmp, TAG, None).await;
+            let _ = tokio::fs::remove_file(&tmp).await;
+            result
+        }
+    }
+}
+
 pub async fn delete(dir: &Loc, name: &str, is_dir: bool, events: Sink) -> Result<()> {
     let guard = cancel::register(TAG);
     check(&guard.token)?;
@@ -532,6 +556,20 @@ mod tests {
         let sub = Loc { remote: None, path: "/tmp/rcm-none/dir/sub".into() };
         let r = crate::state::block_on(paste(&l, "dir", true, 0, 0, &sub, false, None));
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn new_file_never_overwrites() {
+        let base = std::env::temp_dir().join(format!("rcm-newfile-{}", now_ms()));
+        fs::create_dir_all(&base).unwrap();
+        let dir = Loc { remote: None, path: base.to_string_lossy().into_owned() };
+        crate::state::block_on(new_file(&dir, "a.txt")).unwrap();
+        assert_eq!(fs::metadata(base.join("a.txt")).unwrap().len(), 0);
+        fs::write(base.join("a.txt"), b"keep").unwrap();
+        let again = crate::state::block_on(new_file(&dir, "a.txt"));
+        assert!(again.is_err());
+        assert_eq!(fs::read(base.join("a.txt")).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// Copies a small tree on the device and checks the numbers that the progress display would show.

@@ -82,14 +82,55 @@ class PlayerActivity : BaseActivity() {
     private var pending: ((Loc) -> Unit)? = null
     private var curUrl: String? = null
     private var fallback = 0
+
+    // Playback diagnostics for the client log: time to start, and rebuffering (stalls) with the time spent waiting.
+    private var diagName = ""
+    private var prepareAt = 0L
+    private var startedAt = 0L   // 0 = not started yet
+    private var stallSince = 0L  // 0 = not stalled
+    private var stalls = 0
+    private var stallMs = 0L
+
+    private fun diagBegin(name: String) {
+        diagEnd()
+        diagName = name
+        prepareAt = SystemClock.elapsedRealtime()
+        startedAt = 0; stallSince = 0; stalls = 0; stallMs = 0
+    }
+
+    private fun diagEnd() {
+        if (diagName.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        if (stallSince != 0L) { stallMs += now - stallSince; stallSince = 0 }
+        if (startedAt == 0L) ClientLog.w("Player", "$diagName: never started (waited ${(now - prepareAt) / 1000} s)")
+        else if (stalls > 0) ClientLog.w("Player", "$diagName: $stalls rebuffer(s), ${stallMs / 1000.0} s waiting in total")
+        diagName = ""
+    }
+
     private val playerListener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+            val now = SystemClock.elapsedRealtime()
             when (playbackState) {
-                Player.STATE_BUFFERING -> progress.visibility = View.VISIBLE
-                Player.STATE_READY -> progress.visibility = View.GONE
+                Player.STATE_BUFFERING -> {
+                    progress.visibility = View.VISIBLE
+                    if (startedAt != 0L && stallSince == 0L) { stalls++; stallSince = now }
+                }
+                Player.STATE_READY -> {
+                    progress.visibility = View.GONE
+                    if (diagName.isNotEmpty() && startedAt == 0L) {
+                        startedAt = now
+                        val size = MediaHolder.videoInfo[diagName]?.size ?: 0L
+                        val dur = player.duration
+                        val rate = if (size > 0 && dur > 0) " (about ${"%.1f".format(size * 8.0 / dur / 1000)} Mbps)" else ""
+                        ClientLog.i("Player", "$diagName: started after ${now - prepareAt} ms$rate")
+                    } else if (stallSince != 0L) {
+                        stallMs += now - stallSince; stallSince = 0
+                    }
+                }
                 Player.STATE_ENDED -> {
                     progress.visibility = View.GONE
                     setBars(true)
+                    diagEnd()
                 }
                 else -> { }
             }
@@ -199,10 +240,13 @@ class PlayerActivity : BaseActivity() {
                 .also { cacheFactory = it }
         } else upstream
         val load = if (fallback >= 2) DefaultLoadControl.Builder().build() else DefaultLoadControl.Builder()
-            // Time wins over the byte cap until 2.5 s are buffered: with a plain 8 MB cap a high-bitrate video never
-            // reached the start threshold and ExoPlayer threw "Playback stuck buffering and not loading".
-            .setBufferDurationsMs(2_500, 15_000, 1_000, 2_000)
-            .setTargetBufferBytes(8 * 1024 * 1024)   // beyond the 2.5 s minimum, RAM stays small; the disk cache holds the rest
+            // High-bitrate clips (about 9 Mbps and up) need a real cushion: the network only has to be marginally slower
+            // than the video for a short buffer to run dry. Playback starts after 2.5 s of video (5 s after a stall),
+            // loading keeps going until 5 s are buffered at the very least and up to 30 s, within a byte cap of 24 MB
+            // (about 21 s at 9 Mbps). Time wins over the cap until the 5 s are there, otherwise a very high bitrate
+            // could never reach the start threshold ("Playback stuck buffering and not loading").
+            .setBufferDurationsMs(5_000, 30_000, 2_500, 5_000)
+            .setTargetBufferBytes(24 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         return ExoPlayer.Builder(this)
@@ -235,6 +279,7 @@ class PlayerActivity : BaseActivity() {
     private fun play(i: Int) {
         index = i
         val name = videos[i]
+        diagBegin(name)
         tb.title = name
         tb.subtitle = if (videos.size > 1) "${i + 1} / ${videos.size}" else null
         progress.visibility = View.VISIBLE
@@ -517,6 +562,7 @@ class PlayerActivity : BaseActivity() {
         ui.removeCallbacks(autoHide)
         ui.removeCallbacks(hideSkip)
         writer?.cancel()
+        diagEnd()
         if (::player.isInitialized) player.release()
         super.onDestroy()
     }
